@@ -1,4 +1,4 @@
-import type { PendingAction, PendingStatus } from "./types.ts"
+import type { PendingAction, PendingStatus, Via } from "./types.ts"
 
 /**
  * Where pending actions live. `claim` must be atomic: it moves an action out of
@@ -7,8 +7,11 @@ import type { PendingAction, PendingStatus } from "./types.ts"
 export interface PendingStore {
   create(action: PendingAction): Promise<void>
   get(id: string): Promise<PendingAction | null>
-  /** Move a pending, unexpired action to `to`. False when it wasn't pending any more. */
-  claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>
+  /**
+   * Move a pending, unexpired action to `to`. False when it wasn't pending any more.
+   * `via` is kept with it when given.
+   */
+  claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via): Promise<boolean>
   /** Keep how a run went. Without `ranAt`, keep the one already saved. */
   finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>
   /**
@@ -43,11 +46,12 @@ export class MemoryStore implements PendingStore {
     return structuredClone(rows.reverse().sort((a, b) => b.createdAt - a.createdAt).slice(0, WAITING_MAX))
   }
 
-  async claim(id: string, to: "approved" | "denied" | "expired", now: number) {
+  async claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via) {
     const row = this.#rows.get(id)
     if (!row || row.status !== "pending") return false
     if (to !== "expired" && row.expiresAt <= now) return false
     row.status = to
+    if (via) row.via = via
     return true
   }
 
@@ -89,12 +93,14 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
   result TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  ran_at INTEGER
+  ran_at INTEGER,
+  via TEXT
 );
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`
 
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
-export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;`
+export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;
+ALTER TABLE pending_actions ADD COLUMN via TEXT;`
 
 type Row = {
   id: string
@@ -110,6 +116,7 @@ type Row = {
   created_at: number
   expires_at: number
   ran_at: number | null
+  via: Via | null
 }
 
 function fromRow(row: Row): PendingAction {
@@ -126,6 +133,7 @@ function fromRow(row: Row): PendingAction {
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
+    ...(row.via == null ? {} : { via: row.via }),
     ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
   }
 }
@@ -142,8 +150,8 @@ export class SqlStore implements PendingStore {
     await this.db
       .prepare(
         `INSERT INTO pending_actions
-         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at, via)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         a.id,
@@ -158,6 +166,7 @@ export class SqlStore implements PendingStore {
         a.createdAt,
         a.expiresAt,
         a.ranAt ?? null,
+        a.via ?? null,
       )
       .run()
   }
@@ -178,11 +187,11 @@ export class SqlStore implements PendingStore {
     return results.map(fromRow)
   }
 
-  async claim(id: string, to: "approved" | "denied" | "expired", now: number) {
+  async claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via) {
     const alive = to === "expired" ? "" : " AND expires_at > ?"
-    const values: unknown[] = to === "expired" ? [to, id] : [to, id, now]
+    const values: unknown[] = to === "expired" ? [to, via ?? null, id] : [to, via ?? null, id, now]
     const out = await this.db
-      .prepare(`UPDATE pending_actions SET status = ? WHERE id = ? AND status = 'pending'${alive}`)
+      .prepare(`UPDATE pending_actions SET status = ?, via = COALESCE(?, via) WHERE id = ? AND status = 'pending'${alive}`)
       .bind(...values)
       .run()
     return out.meta.changes === 1

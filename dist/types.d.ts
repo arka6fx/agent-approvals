@@ -13,6 +13,25 @@ export type ActionCard = {
     args: Record<string, unknown>;
 };
 export type PendingStatus = "pending" | "approved" | "denied" | "done" | "failed" | "expired" | "undone";
+/**
+ * How much runs without a card. "ask": nothing does (your standing rules aside).
+ * "reversible" (the default): writes with an `undo`. "writes": every write.
+ * In all three, what reaches other people needs a rule, and deletes and payments ask.
+ */
+export type Level = "ask" | "reversible" | "writes";
+/**
+ * A person's standing yes to one tool, kept by your app. For anything that reaches people,
+ * `to` must list every one of them. Such a rule stops applying once the turn has read
+ * outside content, unless `afterOutside` is true: those words could then shape what is
+ * sent to the people it names.
+ */
+export type Rule = {
+    tool: string;
+    to?: string[];
+    afterOutside?: boolean;
+};
+/** On what grounds an action ran: the person's yes on its card, or without asking. */
+export type Via = "yes" | "reversible" | "level" | "rule";
 export type PendingAction = ActionCard & {
     id: string;
     /** Who the action belongs to: only they can approve it. */
@@ -22,6 +41,7 @@ export type PendingAction = ActionCard & {
     argsHash: string;
     createdAt: number;
     expiresAt: number;
+    via?: Via;
     /** When it ran. The undo window starts here. */
     ranAt?: number;
     /** The tool's result (or error text) once it ran. */
@@ -31,6 +51,11 @@ export type PendingAction = ActionCard & {
 export type Tool<A = Record<string, unknown>, R = unknown> = {
     risk: Risk;
     run: (args: A) => Promise<R>;
+    /**
+     * The people or places these arguments reach (email addresses, channel ids), for tools
+     * that reach any. Rules match these strings exactly, so normalise them.
+     */
+    targets?: (args: A) => string[];
     /** Takes back what `run` did, given its args and result. Only for truly reversible actions. */
     undo?: (args: A, result: R) => Promise<void>;
 };

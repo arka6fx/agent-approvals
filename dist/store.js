@@ -14,13 +14,15 @@ export class MemoryStore {
         const rows = [...this.#rows.values()].filter((row) => row.owner === owner && row.status === "pending" && row.expiresAt > now);
         return structuredClone(rows.reverse().sort((a, b) => b.createdAt - a.createdAt).slice(0, WAITING_MAX));
     }
-    async claim(id, to, now) {
+    async claim(id, to, now, via) {
         const row = this.#rows.get(id);
         if (!row || row.status !== "pending")
             return false;
         if (to !== "expired" && row.expiresAt <= now)
             return false;
         row.status = to;
+        if (via)
+            row.via = via;
         return true;
     }
     async finish(id, status, result, ranAt) {
@@ -50,11 +52,13 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
   result TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
-  ran_at INTEGER
+  ran_at INTEGER,
+  via TEXT
 );
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`;
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
-export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;`;
+export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;
+ALTER TABLE pending_actions ADD COLUMN via TEXT;`;
 function fromRow(row) {
     return {
         id: row.id,
@@ -69,6 +73,7 @@ function fromRow(row) {
         createdAt: row.created_at,
         expiresAt: row.expires_at,
         ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
+        ...(row.via == null ? {} : { via: row.via }),
         ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
     };
 }
@@ -81,9 +86,9 @@ export class SqlStore {
     async create(a) {
         await this.db
             .prepare(`INSERT INTO pending_actions
-         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt, a.ranAt ?? null)
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at, via)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt, a.ranAt ?? null, a.via ?? null)
             .run();
     }
     async get(id) {
@@ -98,11 +103,11 @@ export class SqlStore {
             .all();
         return results.map(fromRow);
     }
-    async claim(id, to, now) {
+    async claim(id, to, now, via) {
         const alive = to === "expired" ? "" : " AND expires_at > ?";
-        const values = to === "expired" ? [to, id] : [to, id, now];
+        const values = to === "expired" ? [to, via ?? null, id] : [to, via ?? null, id, now];
         const out = await this.db
-            .prepare(`UPDATE pending_actions SET status = ? WHERE id = ? AND status = 'pending'${alive}`)
+            .prepare(`UPDATE pending_actions SET status = ?, via = COALESCE(?, via) WHERE id = ? AND status = 'pending'${alive}`)
             .bind(...values)
             .run();
         return out.meta.changes === 1;

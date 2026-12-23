@@ -1,6 +1,7 @@
 import { cardHash, freeze } from "./card.ts"
+import { runsWithoutAsking } from "./policy.ts"
 import type { PendingStore } from "./store.ts"
-import type { ActionCard, PendingAction, Tools } from "./types.ts"
+import type { ActionCard, Level, PendingAction, Rule, Tools } from "./types.ts"
 import { untrusted, type Source } from "./untrusted.ts"
 
 export type GateOptions = {
@@ -10,7 +11,7 @@ export type GateOptions = {
   ttlMs?: number
   /** How long Undo works after an action runs. Default 24 hours. */
   undoMs?: number
-  /** Run reversible writes (tools with `undo`) at once instead of asking. Default true. */
+  /** False makes "ask" the default level, so reversible writes get a card too. Default true. */
   autoReversible?: boolean
   now?: () => number
   newId?: () => string
@@ -36,6 +37,12 @@ export type DecideOutcome =
   | { status: "not_found" }
   | { status: "changed" }
 
+/** One person's settings for one turn: from your own storage, never from the model. */
+export type TurnOptions = {
+  level?: Level
+  rules?: readonly Rule[]
+}
+
 const HOUR = 3_600_000
 
 /** Sent, with no answer: a timeout or an abort, or a tool's own `error.mayHaveRun`. */
@@ -57,7 +64,7 @@ export function createGate(options: GateOptions) {
   const { store, tools } = options
   const ttlMs = options.ttlMs ?? 24 * HOUR
   const undoMs = options.undoMs ?? 24 * HOUR
-  const autoReversible = options.autoReversible ?? true
+  const defaultLevel: Level = (options.autoReversible ?? true) ? "reversible" : "ask"
   const now = options.now ?? Date.now
   const newId = options.newId ?? (() => crypto.randomUUID())
 
@@ -120,7 +127,9 @@ export function createGate(options: GateOptions) {
    * One agent turn for one person. Mark outside content as the turn reads it: after that,
    * nothing runs without a card, not even a reversible write.
    */
-  function turn(owner: string) {
+  function turn(owner: string, settings: TurnOptions = {}) {
+    const level = settings.level ?? defaultLevel
+    const rules = settings.rules ?? []
     let sawOutside = false
 
     return {
@@ -138,7 +147,10 @@ export function createGate(options: GateOptions) {
         sawOutside = true
       },
 
-      /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
+      /**
+       * Ask for a yes, or run at once what the person's level or rules allow. A send runs
+       * only on a rule naming its recipients; a delete or payment always asks.
+       */
       async call(asked: ActionCard): Promise<CallOutcome> {
         const card = freeze(asked) // before the first await: the caller can't change it under us
         const tool = toolNamed(card.tool)
@@ -153,8 +165,8 @@ export function createGate(options: GateOptions) {
           return { status: "waiting", id: same.id, message, repeated: true }
         }
         const action = await record(owner, card, hash)
-        const reversible = autoReversible && card.risk === "write" && Boolean(tool.undo)
-        if (reversible && !sawOutside && (await store.claim(action.id, "approved", now()))) {
+        const via = runsWithoutAsking(action, tool, level, rules, sawOutside)
+        if (via && (await store.claim(action.id, "approved", now(), via))) {
           const out = await runClaimed(action)
           if (out.status === "done") return { ...out, id: action.id }
           if (out.status === "failed") return { ...out, id: action.id }
@@ -184,7 +196,7 @@ export function createGate(options: GateOptions) {
       await store.claim(id, "denied", now())
       return { status: "changed" }
     }
-    if (!(await store.claim(id, "approved", now()))) return { status: "already_decided" }
+    if (!(await store.claim(id, "approved", now(), "yes"))) return { status: "already_decided" }
     return runClaimed(action)
   }
 

@@ -1,4 +1,4 @@
-import type { PendingAction } from "./types.ts";
+import type { PendingAction, Via } from "./types.ts";
 /**
  * Where pending actions live. `claim` must be atomic: it moves an action out of
  * "pending" only once, so a double tap (or two devices) can't run it twice.
@@ -6,8 +6,11 @@ import type { PendingAction } from "./types.ts";
 export interface PendingStore {
     create(action: PendingAction): Promise<void>;
     get(id: string): Promise<PendingAction | null>;
-    /** Move a pending, unexpired action to `to`. False when it wasn't pending any more. */
-    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    /**
+     * Move a pending, unexpired action to `to`. False when it wasn't pending any more.
+     * `via` is kept with it when given.
+     */
+    claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via): Promise<boolean>;
     /** Keep how a run went. Without `ranAt`, keep the one already saved. */
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
     /**
@@ -24,7 +27,7 @@ export declare class MemoryStore implements PendingStore {
     create(action: PendingAction): Promise<void>;
     get(id: string): Promise<PendingAction | null>;
     waiting(owner: string, now: number): Promise<PendingAction[]>;
-    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via): Promise<boolean>;
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
     markUndone(id: string): Promise<boolean>;
 }
@@ -45,9 +48,9 @@ export interface D1Like {
     };
 }
 /** The table SqlStore expects. Run it once as a migration. */
-export declare const PENDING_ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS pending_actions (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  title TEXT NOT NULL,\n  detail TEXT,\n  risk TEXT NOT NULL,\n  args TEXT NOT NULL,\n  args_hash TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending',\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  ran_at INTEGER\n);\nCREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);";
+export declare const PENDING_ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS pending_actions (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  title TEXT NOT NULL,\n  detail TEXT,\n  risk TEXT NOT NULL,\n  args TEXT NOT NULL,\n  args_hash TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending',\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  ran_at INTEGER,\n  via TEXT\n);\nCREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);";
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
-export declare const PENDING_ACTIONS_UPGRADE_SQL = "ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;";
+export declare const PENDING_ACTIONS_UPGRADE_SQL = "ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;\nALTER TABLE pending_actions ADD COLUMN via TEXT;";
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
 export declare class SqlStore implements PendingStore {
     private db;
@@ -55,7 +58,7 @@ export declare class SqlStore implements PendingStore {
     create(a: PendingAction): Promise<void>;
     get(id: string): Promise<PendingAction | null>;
     waiting(owner: string, now: number): Promise<PendingAction[]>;
-    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    claim(id: string, to: "approved" | "denied" | "expired", now: number, via?: Via): Promise<boolean>;
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
     markUndone(id: string): Promise<boolean>;
 }

@@ -1,5 +1,5 @@
 import type { PendingStore } from "./store.ts";
-import type { ActionCard, PendingAction, Tools } from "./types.ts";
+import type { ActionCard, Level, PendingAction, Rule, Tools } from "./types.ts";
 import { type Source } from "./untrusted.ts";
 export type GateOptions = {
     store: PendingStore;
@@ -8,7 +8,7 @@ export type GateOptions = {
     ttlMs?: number;
     /** How long Undo works after an action runs. Default 24 hours. */
     undoMs?: number;
-    /** Run reversible writes (tools with `undo`) at once instead of asking. Default true. */
+    /** False makes "ask" the default level, so reversible writes get a card too. Default true. */
     autoReversible?: boolean;
     now?: () => number;
     newId?: () => string;
@@ -58,13 +58,21 @@ export type DecideOutcome = {
 } | {
     status: "changed";
 };
+/** One person's settings for one turn: from your own storage, never from the model. */
+export type TurnOptions = {
+    level?: Level;
+    rules?: readonly Rule[];
+};
 export declare function createGate(options: GateOptions): {
-    turn: (owner: string) => {
+    turn: (owner: string, settings?: TurnOptions) => {
         readonly sawOutside: boolean;
         /** Wrap outside content for the model, and remember the turn has read some. */
         untrusted(text: string, source: Source): string;
         markOutside(): void;
-        /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
+        /**
+         * Ask for a yes, or run at once what the person's level or rules allow. A send runs
+         * only on a rule naming its recipients; a delete or payment always asks.
+         */
         call(asked: ActionCard): Promise<CallOutcome>;
     };
     approve: (id: string, owner: string) => Promise<DecideOutcome>;
