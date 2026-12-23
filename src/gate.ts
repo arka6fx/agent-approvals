@@ -14,17 +14,21 @@ export type GateOptions = {
   autoReversible?: boolean
   now?: () => number
   newId?: () => string
+  /** Told when the store couldn't save how a run went. The outcome you get back is still true. */
+  onStoreError?: (error: unknown, id: string) => void
 }
 
 /** What the model gets back from a gated call. */
 export type CallOutcome =
   | { status: "waiting"; id: string; message: string }
   | { status: "done"; id: string; result: unknown; undoUntil?: number }
+  | { status: "failed"; id: string; error: string; mayHaveRun?: true }
   | { status: "refused"; message: string }
 
 export type DecideOutcome =
   | { status: "done"; result: unknown }
-  | { status: "failed"; error: string }
+  /** `mayHaveRun`: it timed out, so it may have worked. Check before trying again. */
+  | { status: "failed"; error: string; mayHaveRun?: true }
   | { status: "denied" }
   | { status: "expired" }
   | { status: "already_decided" }
@@ -32,6 +36,21 @@ export type DecideOutcome =
   | { status: "changed" }
 
 const HOUR = 3_600_000
+
+/** Sent, with no answer: a timeout or an abort, or a tool's own `error.mayHaveRun`. */
+function noAnswer(error: unknown): boolean {
+  const e = error as { name?: unknown; mayHaveRun?: unknown } | null | undefined
+  return e?.name === "TimeoutError" || e?.name === "AbortError" || e?.mayHaveRun === true
+}
+
+/** A result as any store can keep it: its JSON form, or null when it has none. */
+function storable(result: unknown): unknown {
+  try {
+    return JSON.parse(JSON.stringify(result ?? null))
+  } catch {
+    return null
+  }
+}
 
 export function createGate(options: GateOptions) {
   const { store, tools } = options
@@ -56,21 +75,36 @@ export function createGate(options: GateOptions) {
     return action
   }
 
+  const toolNamed = (name: string) => (Object.hasOwn(tools, name) ? tools[name] : undefined)
+
+  /** Keep how a run went. A store that fails here mustn't change what really happened. */
+  async function save(id: string, status: "done" | "failed", result: unknown): Promise<boolean> {
+    try {
+      await store.finish(id, status, result)
+      return true
+    } catch (error) {
+      options.onStoreError?.(error, id)
+      return false
+    }
+  }
+
   async function runClaimed(action: PendingAction): Promise<DecideOutcome> {
-    const tool = tools[action.tool]
+    const tool = toolNamed(action.tool)
     if (!tool) {
-      await store.finish(action.id, "failed", "unknown tool")
+      await save(action.id, "failed", "unknown tool")
       return { status: "failed", error: "unknown tool" }
     }
+    // Only the tool's own run is in the try: saving its result can't turn a success into a failure.
+    let result: unknown
     try {
-      const result = await tool.run(action.args)
-      await store.finish(action.id, "done", result)
-      return { status: "done", result }
+      result = await tool.run(action.args)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      await store.finish(action.id, "failed", message)
-      return { status: "failed", error: message }
+      await save(action.id, "failed", message)
+      return { status: "failed", error: message, ...(noAnswer(error) ? { mayHaveRun: true } : {}) }
     }
+    await save(action.id, "done", storable(result))
+    return { status: "done", result }
   }
 
   /**
@@ -97,7 +131,7 @@ export function createGate(options: GateOptions) {
 
       /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
       async call(card: ActionCard): Promise<CallOutcome> {
-        const tool = tools[card.tool]
+        const tool = toolNamed(card.tool)
         if (!tool) return { status: "refused", message: `No tool named ${card.tool}.` }
         if (tool.risk !== card.risk) {
           return { status: "refused", message: `${card.tool} is a ${tool.risk} action.` }
@@ -109,7 +143,7 @@ export function createGate(options: GateOptions) {
           if (out.status === "done") {
             return { status: "done", id: action.id, result: out.result, undoUntil: now() + undoMs }
           }
-          return { status: "refused", message: out.status === "failed" ? out.error : out.status }
+          if (out.status === "failed") return { ...out, id: action.id }
         }
         return {
           status: "waiting",
@@ -143,6 +177,10 @@ export function createGate(options: GateOptions) {
   async function deny(id: string, owner: string): Promise<DecideOutcome> {
     const action = await store.get(id)
     if (!action || action.owner !== owner) return { status: "not_found" }
+    if (action.status === "pending" && action.expiresAt <= now()) {
+      await store.claim(id, "expired", now())
+      return { status: "expired" }
+    }
     return (await store.claim(id, "denied", now())) ? { status: "denied" } : { status: "already_decided" }
   }
 
@@ -150,7 +188,7 @@ export function createGate(options: GateOptions) {
   async function undo(id: string, owner: string): Promise<{ ok: boolean; reason?: string }> {
     const action = await store.get(id)
     if (!action || action.owner !== owner) return { ok: false, reason: "not_found" }
-    const tool = tools[action.tool]
+    const tool = toolNamed(action.tool)
     if (!tool?.undo) return { ok: false, reason: "not_undoable" }
     if (action.status !== "done") return { ok: false, reason: "not_done" }
     if (now() > action.createdAt + undoMs) return { ok: false, reason: "too_late" }
@@ -160,7 +198,7 @@ export function createGate(options: GateOptions) {
       await tool.undo(action.args, action.result)
       return { ok: true }
     } catch (error) {
-      await store.finish(id, "done", action.result)
+      await save(id, "done", action.result)
       return { ok: false, reason: error instanceof Error ? error.message : String(error) }
     }
   }

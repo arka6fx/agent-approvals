@@ -1,6 +1,20 @@
 import { argsHash } from "./hash.js";
 import { untrusted } from "./untrusted.js";
 const HOUR = 3_600_000;
+/** Sent, with no answer: a timeout or an abort, or a tool's own `error.mayHaveRun`. */
+function noAnswer(error) {
+    const e = error;
+    return e?.name === "TimeoutError" || e?.name === "AbortError" || e?.mayHaveRun === true;
+}
+/** A result as any store can keep it: its JSON form, or null when it has none. */
+function storable(result) {
+    try {
+        return JSON.parse(JSON.stringify(result ?? null));
+    }
+    catch {
+        return null;
+    }
+}
 export function createGate(options) {
     const { store, tools } = options;
     const ttlMs = options.ttlMs ?? 24 * HOUR;
@@ -22,22 +36,36 @@ export function createGate(options) {
         await store.create(action);
         return action;
     }
+    const toolNamed = (name) => (Object.hasOwn(tools, name) ? tools[name] : undefined);
+    /** Keep how a run went. A store that fails here mustn't change what really happened. */
+    async function save(id, status, result) {
+        try {
+            await store.finish(id, status, result);
+            return true;
+        }
+        catch (error) {
+            options.onStoreError?.(error, id);
+            return false;
+        }
+    }
     async function runClaimed(action) {
-        const tool = tools[action.tool];
+        const tool = toolNamed(action.tool);
         if (!tool) {
-            await store.finish(action.id, "failed", "unknown tool");
+            await save(action.id, "failed", "unknown tool");
             return { status: "failed", error: "unknown tool" };
         }
+        // Only the tool's own run is in the try: saving its result can't turn a success into a failure.
+        let result;
         try {
-            const result = await tool.run(action.args);
-            await store.finish(action.id, "done", result);
-            return { status: "done", result };
+            result = await tool.run(action.args);
         }
         catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            await store.finish(action.id, "failed", message);
-            return { status: "failed", error: message };
+            await save(action.id, "failed", message);
+            return { status: "failed", error: message, ...(noAnswer(error) ? { mayHaveRun: true } : {}) };
         }
+        await save(action.id, "done", storable(result));
+        return { status: "done", result };
     }
     /**
      * One agent turn for one person. Mark outside content as the turn reads it: after that,
@@ -59,7 +87,7 @@ export function createGate(options) {
             },
             /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
             async call(card) {
-                const tool = tools[card.tool];
+                const tool = toolNamed(card.tool);
                 if (!tool)
                     return { status: "refused", message: `No tool named ${card.tool}.` };
                 if (tool.risk !== card.risk) {
@@ -72,7 +100,8 @@ export function createGate(options) {
                     if (out.status === "done") {
                         return { status: "done", id: action.id, result: out.result, undoUntil: now() + undoMs };
                     }
-                    return { status: "refused", message: out.status === "failed" ? out.error : out.status };
+                    if (out.status === "failed")
+                        return { ...out, id: action.id };
                 }
                 return {
                     status: "waiting",
@@ -108,6 +137,10 @@ export function createGate(options) {
         const action = await store.get(id);
         if (!action || action.owner !== owner)
             return { status: "not_found" };
+        if (action.status === "pending" && action.expiresAt <= now()) {
+            await store.claim(id, "expired", now());
+            return { status: "expired" };
+        }
         return (await store.claim(id, "denied", now())) ? { status: "denied" } : { status: "already_decided" };
     }
     /** Take back an auto-run (or approved) reversible action inside its undo window. */
@@ -115,7 +148,7 @@ export function createGate(options) {
         const action = await store.get(id);
         if (!action || action.owner !== owner)
             return { ok: false, reason: "not_found" };
-        const tool = tools[action.tool];
+        const tool = toolNamed(action.tool);
         if (!tool?.undo)
             return { ok: false, reason: "not_undoable" };
         if (action.status !== "done")
@@ -130,7 +163,7 @@ export function createGate(options) {
             return { ok: true };
         }
         catch (error) {
-            await store.finish(id, "done", action.result);
+            await save(id, "done", action.result);
             return { ok: false, reason: error instanceof Error ? error.message : String(error) };
         }
     }
