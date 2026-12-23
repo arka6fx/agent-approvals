@@ -25,7 +25,9 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const gate = createGate({ store: new SqlStore(env.DB), tools })
     const url = new URL(request.url)
-    const owner = request.headers.get("x-user-id") ?? "" // use your real auth here
+    // Stand-in only: anyone can send a header. Take the owner from your real session.
+    const owner = request.headers.get("x-user-id")
+    if (!owner) return new Response("sign in first", { status: 401 })
 
     if (url.pathname === "/approve" && request.method === "POST") {
       const { id } = (await request.json()) as { id: string }
