@@ -9,7 +9,8 @@ export interface PendingStore {
   get(id: string): Promise<PendingAction | null>
   /** Move a pending, unexpired action to `to`. False when it wasn't pending any more. */
   claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>
-  finish(id: string, status: "done" | "failed", result: unknown): Promise<void>
+  /** Keep how a run went. Without `ranAt`, keep the one already saved. */
+  finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>
   /** Move a done action to "undone", once. False when it wasn't "done". */
   markUndone(id: string): Promise<boolean>
 }
@@ -35,9 +36,9 @@ export class MemoryStore implements PendingStore {
     return true
   }
 
-  async finish(id: string, status: "done" | "failed", result: unknown) {
+  async finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number) {
     const row = this.#rows.get(id)
-    if (row) Object.assign(row, { status, result })
+    if (row) Object.assign(row, { status, result, ...(ranAt === undefined ? {} : { ranAt }) })
   }
 
   async markUndone(id: string) {
@@ -71,9 +72,13 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
   status TEXT NOT NULL DEFAULT 'pending',
   result TEXT,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  ran_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`
+
+/** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
+export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;`
 
 type Row = {
   id: string
@@ -88,6 +93,7 @@ type Row = {
   result: string | null
   created_at: number
   expires_at: number
+  ran_at: number | null
 }
 
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
@@ -102,8 +108,8 @@ export class SqlStore implements PendingStore {
     await this.db
       .prepare(
         `INSERT INTO pending_actions
-         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         a.id,
@@ -117,6 +123,7 @@ export class SqlStore implements PendingStore {
         a.status,
         a.createdAt,
         a.expiresAt,
+        a.ranAt ?? null,
       )
       .run()
   }
@@ -136,6 +143,7 @@ export class SqlStore implements PendingStore {
       status: row.status,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
+      ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
       ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
     }
   }
@@ -150,10 +158,10 @@ export class SqlStore implements PendingStore {
     return out.meta.changes === 1
   }
 
-  async finish(id: string, status: "done" | "failed", result: unknown) {
+  async finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number) {
     await this.db
-      .prepare("UPDATE pending_actions SET status = ?, result = ? WHERE id = ?")
-      .bind(status, JSON.stringify(result ?? null), id)
+      .prepare("UPDATE pending_actions SET status = ?, result = ?, ran_at = COALESCE(?, ran_at) WHERE id = ?")
+      .bind(status, JSON.stringify(result ?? null), ranAt ?? null, id)
       .run()
   }
 

@@ -17,10 +17,10 @@ export class MemoryStore {
         row.status = to;
         return true;
     }
-    async finish(id, status, result) {
+    async finish(id, status, result, ranAt) {
         const row = this.#rows.get(id);
         if (row)
-            Object.assign(row, { status, result });
+            Object.assign(row, { status, result, ...(ranAt === undefined ? {} : { ranAt }) });
     }
     async markUndone(id) {
         const row = this.#rows.get(id);
@@ -43,9 +43,12 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
   status TEXT NOT NULL DEFAULT 'pending',
   result TEXT,
   created_at INTEGER NOT NULL,
-  expires_at INTEGER NOT NULL
+  expires_at INTEGER NOT NULL,
+  ran_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`;
+/** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
+export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;`;
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
 export class SqlStore {
     db;
@@ -55,9 +58,9 @@ export class SqlStore {
     async create(a) {
         await this.db
             .prepare(`INSERT INTO pending_actions
-         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt)
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt, a.ranAt ?? null)
             .run();
     }
     async get(id) {
@@ -76,6 +79,7 @@ export class SqlStore {
             status: row.status,
             createdAt: row.created_at,
             expiresAt: row.expires_at,
+            ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
             ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
         };
     }
@@ -88,10 +92,10 @@ export class SqlStore {
             .run();
         return out.meta.changes === 1;
     }
-    async finish(id, status, result) {
+    async finish(id, status, result, ranAt) {
         await this.db
-            .prepare("UPDATE pending_actions SET status = ?, result = ? WHERE id = ?")
-            .bind(status, JSON.stringify(result ?? null), id)
+            .prepare("UPDATE pending_actions SET status = ?, result = ?, ran_at = COALESCE(?, ran_at) WHERE id = ?")
+            .bind(status, JSON.stringify(result ?? null), ranAt ?? null, id)
             .run();
     }
     async markUndone(id) {

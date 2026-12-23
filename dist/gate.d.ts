@@ -6,7 +6,7 @@ export type GateOptions = {
     tools: Tools;
     /** How long a card can wait for a yes. Default 24 hours. */
     ttlMs?: number;
-    /** How long the Undo button works after an auto-run. Default 24 hours. */
+    /** How long Undo works after an action runs. Default 24 hours. */
     undoMs?: number;
     /** Run reversible writes (tools with `undo`) at once instead of asking. Default true. */
     autoReversible?: boolean;
@@ -37,6 +37,7 @@ export type CallOutcome = {
 export type DecideOutcome = {
     status: "done";
     result: unknown;
+    undoUntil?: number;
 }
 /** `mayHaveRun`: it timed out, so it may have worked. Check before trying again. */
  | {

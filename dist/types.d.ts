@@ -22,6 +22,8 @@ export type PendingAction = ActionCard & {
     argsHash: string;
     createdAt: number;
     expiresAt: number;
+    /** When it ran. The undo window starts here. */
+    ranAt?: number;
     /** The tool's result (or error text) once it ran. */
     result?: unknown;
 };
