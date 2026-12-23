@@ -11,9 +11,17 @@ export interface PendingStore {
   claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>
   /** Keep how a run went. Without `ranAt`, keep the one already saved. */
   finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>
+  /**
+   * One person's cards still waiting for a yes, newest first. Optional for your own store:
+   * without it, `gate.waiting` throws and an identical ask makes a second card.
+   */
+  waiting?(owner: string, now: number): Promise<PendingAction[]>
   /** Move a done action to "undone", once. False when it wasn't "done". */
   markUndone(id: string): Promise<boolean>
 }
+
+/** The most waiting cards one call returns. */
+const WAITING_MAX = 200
 
 /** In memory, for tests and single-process use. */
 export class MemoryStore implements PendingStore {
@@ -26,6 +34,13 @@ export class MemoryStore implements PendingStore {
   async get(id: string) {
     const row = this.#rows.get(id)
     return row ? structuredClone(row) : null
+  }
+
+  async waiting(owner: string, now: number) {
+    const rows = [...this.#rows.values()].filter(
+      (row) => row.owner === owner && row.status === "pending" && row.expiresAt > now,
+    )
+    return structuredClone(rows.reverse().sort((a, b) => b.createdAt - a.createdAt).slice(0, WAITING_MAX))
   }
 
   async claim(id: string, to: "approved" | "denied" | "expired", now: number) {
@@ -55,6 +70,7 @@ export interface D1Like {
     bind(...values: unknown[]): {
       run(): Promise<{ meta: { changes: number } }>
       first<T = Record<string, unknown>>(): Promise<T | null>
+      all<T = Record<string, unknown>>(): Promise<{ results: T[] }>
     }
   }
 }
@@ -96,6 +112,24 @@ type Row = {
   ran_at: number | null
 }
 
+function fromRow(row: Row): PendingAction {
+  return {
+    id: row.id,
+    owner: row.owner,
+    tool: row.tool,
+    title: row.title,
+    ...(row.detail == null ? {} : { detail: row.detail }),
+    risk: row.risk,
+    args: JSON.parse(row.args),
+    argsHash: row.args_hash,
+    status: row.status,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+    ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
+    ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
+  }
+}
+
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
 export class SqlStore implements PendingStore {
   private db: D1Like
@@ -130,22 +164,18 @@ export class SqlStore implements PendingStore {
 
   async get(id: string) {
     const row = await this.db.prepare("SELECT * FROM pending_actions WHERE id = ?").bind(id).first<Row>()
-    if (!row) return null
-    return {
-      id: row.id,
-      owner: row.owner,
-      tool: row.tool,
-      title: row.title,
-      ...(row.detail == null ? {} : { detail: row.detail }),
-      risk: row.risk,
-      args: JSON.parse(row.args),
-      argsHash: row.args_hash,
-      status: row.status,
-      createdAt: row.created_at,
-      expiresAt: row.expires_at,
-      ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
-      ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
-    }
+    return row ? fromRow(row) : null
+  }
+
+  async waiting(owner: string, now: number) {
+    const { results } = await this.db
+      .prepare(
+        `SELECT * FROM pending_actions WHERE owner = ? AND status = 'pending' AND expires_at > ?
+         ORDER BY created_at DESC, rowid DESC LIMIT ${WAITING_MAX}`,
+      )
+      .bind(owner, now)
+      .all<Row>()
+    return results.map(fromRow)
   }
 
   async claim(id: string, to: "approved" | "denied" | "expired", now: number) {

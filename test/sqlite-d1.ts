@@ -17,6 +17,9 @@ export function sqliteD1(schema: string): D1Like {
               const out = statement.run(...args)
               return { meta: { changes: Number(out.changes) } }
             },
+            async all<T>() {
+              return { results: statement.all(...args) as T[] }
+            },
             async first<T>() {
               return (statement.get(...args) as T | undefined) ?? null
             },

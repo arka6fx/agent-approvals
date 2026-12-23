@@ -1,5 +1,5 @@
 import type { PendingStore } from "./store.ts";
-import type { ActionCard, Tools } from "./types.ts";
+import type { ActionCard, PendingAction, Tools } from "./types.ts";
 import { type Source } from "./untrusted.ts";
 export type GateOptions = {
     store: PendingStore;
@@ -16,10 +16,13 @@ export type GateOptions = {
     onStoreError?: (error: unknown, id: string) => void;
 };
 /** What the model gets back from a gated call. */
-export type CallOutcome = {
+export type CallOutcome = 
+/** `repeated`: this exact card was already waiting, so no new one was made. */
+{
     status: "waiting";
     id: string;
     message: string;
+    repeated?: true;
 } | {
     status: "done";
     id: string;
@@ -62,7 +65,7 @@ export declare function createGate(options: GateOptions): {
         untrusted(text: string, source: Source): string;
         markOutside(): void;
         /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
-        call(card: ActionCard): Promise<CallOutcome>;
+        call(asked: ActionCard): Promise<CallOutcome>;
     };
     approve: (id: string, owner: string) => Promise<DecideOutcome>;
     deny: (id: string, owner: string) => Promise<DecideOutcome>;
@@ -70,4 +73,5 @@ export declare function createGate(options: GateOptions): {
         ok: boolean;
         reason?: string;
     }>;
+    waiting: (owner: string) => Promise<PendingAction[]>;
 };
