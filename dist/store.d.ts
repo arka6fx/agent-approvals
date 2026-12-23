@@ -1,0 +1,61 @@
+import type { PendingAction, PendingStatus } from "./types.ts";
+/**
+ * Where pending actions live. `claim` must be atomic: it moves an action out of
+ * "pending" only once, so a double tap (or two devices) can't run it twice.
+ */
+export interface PendingStore {
+    create(action: PendingAction): Promise<void>;
+    get(id: string): Promise<PendingAction | null>;
+    /** Move a pending, unexpired action to `to`. False when it wasn't pending any more. */
+    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    finish(id: string, status: "done" | "failed", result: unknown): Promise<void>;
+    /** Move a done action to "undone", once. False when it wasn't "done". */
+    markUndone(id: string): Promise<boolean>;
+}
+/** In memory, for tests and single-process use. */
+export declare class MemoryStore implements PendingStore {
+    #private;
+    create(action: PendingAction): Promise<void>;
+    get(id: string): Promise<PendingAction | null>;
+    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    finish(id: string, status: "done" | "failed", result: unknown): Promise<void>;
+    markUndone(id: string): Promise<boolean>;
+}
+/** The part of Cloudflare D1's API this store uses (also met by small SQLite adapters). */
+export interface D1Like {
+    prepare(sql: string): {
+        bind(...values: unknown[]): {
+            run(): Promise<{
+                meta: {
+                    changes: number;
+                };
+            }>;
+            first<T = Record<string, unknown>>(): Promise<T | null>;
+        };
+    };
+}
+/** The table SqlStore expects. Run it once as a migration. */
+export declare const PENDING_ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS pending_actions (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  title TEXT NOT NULL,\n  detail TEXT,\n  risk TEXT NOT NULL,\n  args TEXT NOT NULL,\n  args_hash TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending',\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL\n);\nCREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);";
+/** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
+export declare class SqlStore implements PendingStore {
+    private db;
+    constructor(db: D1Like);
+    create(a: PendingAction): Promise<void>;
+    get(id: string): Promise<{
+        result?: any;
+        risk: import("./types.ts").Risk;
+        args: any;
+        argsHash: string;
+        status: PendingStatus;
+        createdAt: number;
+        expiresAt: number;
+        detail?: string | undefined;
+        id: string;
+        owner: string;
+        tool: string;
+        title: string;
+    } | null>;
+    claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
+    finish(id: string, status: "done" | "failed", result: unknown): Promise<void>;
+    markUndone(id: string): Promise<boolean>;
+}

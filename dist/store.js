@@ -1,0 +1,104 @@
+/** In memory, for tests and single-process use. */
+export class MemoryStore {
+    #rows = new Map();
+    async create(action) {
+        this.#rows.set(action.id, structuredClone(action));
+    }
+    async get(id) {
+        const row = this.#rows.get(id);
+        return row ? structuredClone(row) : null;
+    }
+    async claim(id, to, now) {
+        const row = this.#rows.get(id);
+        if (!row || row.status !== "pending")
+            return false;
+        if (to !== "expired" && row.expiresAt <= now)
+            return false;
+        row.status = to;
+        return true;
+    }
+    async finish(id, status, result) {
+        const row = this.#rows.get(id);
+        if (row)
+            Object.assign(row, { status, result });
+    }
+    async markUndone(id) {
+        const row = this.#rows.get(id);
+        if (!row || row.status !== "done")
+            return false;
+        row.status = "undone";
+        return true;
+    }
+}
+/** The table SqlStore expects. Run it once as a migration. */
+export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
+  id TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  title TEXT NOT NULL,
+  detail TEXT,
+  risk TEXT NOT NULL,
+  args TEXT NOT NULL,
+  args_hash TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  result TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`;
+/** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
+export class SqlStore {
+    db;
+    constructor(db) {
+        this.db = db;
+    }
+    async create(a) {
+        await this.db
+            .prepare(`INSERT INTO pending_actions
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt)
+            .run();
+    }
+    async get(id) {
+        const row = await this.db.prepare("SELECT * FROM pending_actions WHERE id = ?").bind(id).first();
+        if (!row)
+            return null;
+        return {
+            id: row.id,
+            owner: row.owner,
+            tool: row.tool,
+            title: row.title,
+            ...(row.detail == null ? {} : { detail: row.detail }),
+            risk: row.risk,
+            args: JSON.parse(row.args),
+            argsHash: row.args_hash,
+            status: row.status,
+            createdAt: row.created_at,
+            expiresAt: row.expires_at,
+            ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
+        };
+    }
+    async claim(id, to, now) {
+        const alive = to === "expired" ? "" : " AND expires_at > ?";
+        const values = to === "expired" ? [to, id] : [to, id, now];
+        const out = await this.db
+            .prepare(`UPDATE pending_actions SET status = ? WHERE id = ? AND status = 'pending'${alive}`)
+            .bind(...values)
+            .run();
+        return out.meta.changes === 1;
+    }
+    async finish(id, status, result) {
+        await this.db
+            .prepare("UPDATE pending_actions SET status = ?, result = ? WHERE id = ?")
+            .bind(status, JSON.stringify(result ?? null), id)
+            .run();
+    }
+    async markUndone(id) {
+        const out = await this.db
+            .prepare("UPDATE pending_actions SET status = 'undone' WHERE id = ? AND status = 'done'")
+            .bind(id)
+            .run();
+        return out.meta.changes === 1;
+    }
+}

@@ -1,0 +1,62 @@
+import type { PendingStore } from "./store.ts";
+import type { ActionCard, Tools } from "./types.ts";
+import { type Source } from "./untrusted.ts";
+export type GateOptions = {
+    store: PendingStore;
+    tools: Tools;
+    /** How long a card can wait for a yes. Default 24 hours. */
+    ttlMs?: number;
+    /** How long the Undo button works after an auto-run. Default 24 hours. */
+    undoMs?: number;
+    /** Run reversible writes (tools with `undo`) at once instead of asking. Default true. */
+    autoReversible?: boolean;
+    now?: () => number;
+    newId?: () => string;
+};
+/** What the model gets back from a gated call. */
+export type CallOutcome = {
+    status: "waiting";
+    id: string;
+    message: string;
+} | {
+    status: "done";
+    id: string;
+    result: unknown;
+    undoUntil?: number;
+} | {
+    status: "refused";
+    message: string;
+};
+export type DecideOutcome = {
+    status: "done";
+    result: unknown;
+} | {
+    status: "failed";
+    error: string;
+} | {
+    status: "denied";
+} | {
+    status: "expired";
+} | {
+    status: "already_decided";
+} | {
+    status: "not_found";
+} | {
+    status: "changed";
+};
+export declare function createGate(options: GateOptions): {
+    turn: (owner: string) => {
+        readonly sawOutside: boolean;
+        /** Wrap outside content for the model, and remember the turn has read some. */
+        untrusted(text: string, source: Source): string;
+        markOutside(): void;
+        /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
+        call(card: ActionCard): Promise<CallOutcome>;
+    };
+    approve: (id: string, owner: string) => Promise<DecideOutcome>;
+    deny: (id: string, owner: string) => Promise<DecideOutcome>;
+    undo: (id: string, owner: string) => Promise<{
+        ok: boolean;
+        reason?: string;
+    }>;
+};
