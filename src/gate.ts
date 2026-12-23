@@ -8,7 +8,7 @@ export type GateOptions = {
   tools: Tools
   /** How long a card can wait for a yes. Default 24 hours. */
   ttlMs?: number
-  /** How long the Undo button works after an auto-run. Default 24 hours. */
+  /** How long Undo works after an action runs. Default 24 hours. */
   undoMs?: number
   /** Run reversible writes (tools with `undo`) at once instead of asking. Default true. */
   autoReversible?: boolean
@@ -26,7 +26,7 @@ export type CallOutcome =
   | { status: "refused"; message: string }
 
 export type DecideOutcome =
-  | { status: "done"; result: unknown }
+  | { status: "done"; result: unknown; undoUntil?: number }
   /** `mayHaveRun`: it timed out, so it may have worked. Check before trying again. */
   | { status: "failed"; error: string; mayHaveRun?: true }
   | { status: "denied" }
@@ -79,9 +79,9 @@ export function createGate(options: GateOptions) {
   const toolNamed = (name: string) => (Object.hasOwn(tools, name) ? tools[name] : undefined)
 
   /** Keep how a run went. A store that fails here mustn't change what really happened. */
-  async function save(id: string, status: "done" | "failed", result: unknown): Promise<boolean> {
+  async function save(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<boolean> {
     try {
-      await store.finish(id, status, result)
+      await store.finish(id, status, result, ranAt)
       return true
     } catch (error) {
       options.onStoreError?.(error, id)
@@ -104,8 +104,10 @@ export function createGate(options: GateOptions) {
       await save(action.id, "failed", message)
       return { status: "failed", error: message, ...(noAnswer(error) ? { mayHaveRun: true } : {}) }
     }
-    await save(action.id, "done", storable(result))
-    return { status: "done", result }
+    const ranAt = now()
+    const saved = await save(action.id, "done", storable(result), ranAt)
+    // Undo works from the saved row, so don't offer it for one that wasn't saved.
+    return { status: "done", result, ...(saved && tool.undo ? { undoUntil: ranAt + undoMs } : {}) }
   }
 
   /**
@@ -141,9 +143,7 @@ export function createGate(options: GateOptions) {
         const reversible = autoReversible && card.risk === "write" && Boolean(tool.undo)
         if (reversible && !sawOutside && (await store.claim(action.id, "approved", now()))) {
           const out = await runClaimed(action)
-          if (out.status === "done") {
-            return { status: "done", id: action.id, result: out.result, undoUntil: now() + undoMs }
-          }
+          if (out.status === "done") return { ...out, id: action.id }
           if (out.status === "failed") return { ...out, id: action.id }
         }
         return {
@@ -192,7 +192,8 @@ export function createGate(options: GateOptions) {
     const tool = toolNamed(action.tool)
     if (!tool?.undo) return { ok: false, reason: "not_undoable" }
     if (action.status !== "done") return { ok: false, reason: "not_done" }
-    if (now() > action.createdAt + undoMs) return { ok: false, reason: "too_late" }
+    // From when it ran: a yes can come long after the card. (Rows from 0.1.0 have no ranAt.)
+    if (now() > (action.ranAt ?? action.createdAt) + undoMs) return { ok: false, reason: "too_late" }
     // Claim first, so two taps on Undo can't take it back twice.
     if (!(await store.markUndone(id))) return { ok: false, reason: "not_done" }
     try {

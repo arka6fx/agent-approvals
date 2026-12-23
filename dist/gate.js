@@ -39,9 +39,9 @@ export function createGate(options) {
     }
     const toolNamed = (name) => (Object.hasOwn(tools, name) ? tools[name] : undefined);
     /** Keep how a run went. A store that fails here mustn't change what really happened. */
-    async function save(id, status, result) {
+    async function save(id, status, result, ranAt) {
         try {
-            await store.finish(id, status, result);
+            await store.finish(id, status, result, ranAt);
             return true;
         }
         catch (error) {
@@ -65,8 +65,10 @@ export function createGate(options) {
             await save(action.id, "failed", message);
             return { status: "failed", error: message, ...(noAnswer(error) ? { mayHaveRun: true } : {}) };
         }
-        await save(action.id, "done", storable(result));
-        return { status: "done", result };
+        const ranAt = now();
+        const saved = await save(action.id, "done", storable(result), ranAt);
+        // Undo works from the saved row, so don't offer it for one that wasn't saved.
+        return { status: "done", result, ...(saved && tool.undo ? { undoUntil: ranAt + undoMs } : {}) };
     }
     /**
      * One agent turn for one person. Mark outside content as the turn reads it: after that,
@@ -98,9 +100,8 @@ export function createGate(options) {
                 const reversible = autoReversible && card.risk === "write" && Boolean(tool.undo);
                 if (reversible && !sawOutside && (await store.claim(action.id, "approved", now()))) {
                     const out = await runClaimed(action);
-                    if (out.status === "done") {
-                        return { status: "done", id: action.id, result: out.result, undoUntil: now() + undoMs };
-                    }
+                    if (out.status === "done")
+                        return { ...out, id: action.id };
                     if (out.status === "failed")
                         return { ...out, id: action.id };
                 }
@@ -154,7 +155,8 @@ export function createGate(options) {
             return { ok: false, reason: "not_undoable" };
         if (action.status !== "done")
             return { ok: false, reason: "not_done" };
-        if (now() > action.createdAt + undoMs)
+        // From when it ran: a yes can come long after the card. (Rows from 0.1.0 have no ranAt.)
+        if (now() > (action.ranAt ?? action.createdAt) + undoMs)
             return { ok: false, reason: "too_late" };
         // Claim first, so two taps on Undo can't take it back twice.
         if (!(await store.markUndone(id)))
