@@ -14,3 +14,13 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm run typecheck
       - run: npm test
+      # dist/ is committed so installing needs no scripts: keep it in step with src/.
+      - name: Check dist is up to date
+        run: npm run build && git add -A dist && git diff --cached --exit-code dist
+      # Install it the way a user would: Node won't strip types under node_modules.
+      - name: Install from git and import
+        run: |
+          repo="$PWD"
+          dir="$(mktemp -d)" && cd "$dir" && npm init -y > /dev/null
+          npm install --no-audit --no-fund --ignore-scripts "git+file://$repo"
+          node --input-type=module -e 'const { createGate } = await import("agent-approvals"); if (typeof createGate !== "function") process.exit(1)'
