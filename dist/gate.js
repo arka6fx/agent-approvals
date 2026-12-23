@@ -1,4 +1,4 @@
-import { argsHash } from "./hash.js";
+import { cardHash, freeze } from "./card.js";
 import { untrusted } from "./untrusted.js";
 const HOUR = 3_600_000;
 /** Sent, with no answer: a timeout or an abort, or a tool's own `error.mayHaveRun`. */
@@ -22,14 +22,15 @@ export function createGate(options) {
     const autoReversible = options.autoReversible ?? true;
     const now = options.now ?? Date.now;
     const newId = options.newId ?? (() => crypto.randomUUID());
-    async function record(owner, card) {
+    async function record(owner, asked) {
+        const card = freeze(asked); // before the first await: the caller can't change it under us
         const at = now();
         const action = {
             ...card,
             id: newId(),
             owner,
             status: "pending",
-            argsHash: await argsHash(card.args),
+            argsHash: await cardHash(card),
             createdAt: at,
             expiresAt: at + ttlMs,
         };
@@ -106,14 +107,14 @@ export function createGate(options) {
                 return {
                     status: "waiting",
                     id: action.id,
-                    message: `Waiting for the person's yes: ${card.title}. Don't ask again or retry.`,
+                    message: `Waiting for the person's yes: ${action.title}. Don't ask again or retry.`,
                 };
             },
         };
     }
     /**
      * The person said yes (from your UI, never from the model). Claims the action once,
-     * checks its arguments weren't changed since the card was shown, then runs it.
+     * checks the stored card still matches what was shown, then runs it.
      */
     async function approve(id, owner) {
         const action = await store.get(id);
@@ -125,7 +126,7 @@ export function createGate(options) {
             await store.claim(id, "expired", now());
             return { status: "expired" };
         }
-        if ((await argsHash(action.args)) !== action.argsHash) {
+        if ((await cardHash(action)) !== action.argsHash) {
             await store.claim(id, "denied", now());
             return { status: "changed" };
         }
