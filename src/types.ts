@@ -21,7 +21,7 @@ export type PendingAction = ActionCard & {
   /** Who the action belongs to: only they can approve it. */
   owner: string
   status: PendingStatus
-  /** SHA-256 of the canonical JSON of `args`, fixed when the card is made. */
+  /** SHA-256 over the tool, risk, title, detail and args, fixed when the card is made. */
   argsHash: string
   createdAt: number
   expiresAt: number
