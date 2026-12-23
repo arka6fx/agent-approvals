@@ -1,4 +1,4 @@
-import type { PendingAction, PendingStatus } from "./types.ts";
+import type { PendingAction } from "./types.ts";
 /**
  * Where pending actions live. `claim` must be atomic: it moves an action out of
  * "pending" only once, so a double tap (or two devices) can't run it twice.
@@ -10,6 +10,11 @@ export interface PendingStore {
     claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
     /** Keep how a run went. Without `ranAt`, keep the one already saved. */
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
+    /**
+     * One person's cards still waiting for a yes, newest first. Optional for your own store:
+     * without it, `gate.waiting` throws and an identical ask makes a second card.
+     */
+    waiting?(owner: string, now: number): Promise<PendingAction[]>;
     /** Move a done action to "undone", once. False when it wasn't "done". */
     markUndone(id: string): Promise<boolean>;
 }
@@ -18,6 +23,7 @@ export declare class MemoryStore implements PendingStore {
     #private;
     create(action: PendingAction): Promise<void>;
     get(id: string): Promise<PendingAction | null>;
+    waiting(owner: string, now: number): Promise<PendingAction[]>;
     claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
     markUndone(id: string): Promise<boolean>;
@@ -32,6 +38,9 @@ export interface D1Like {
                 };
             }>;
             first<T = Record<string, unknown>>(): Promise<T | null>;
+            all<T = Record<string, unknown>>(): Promise<{
+                results: T[];
+            }>;
         };
     };
 }
@@ -44,21 +53,8 @@ export declare class SqlStore implements PendingStore {
     private db;
     constructor(db: D1Like);
     create(a: PendingAction): Promise<void>;
-    get(id: string): Promise<{
-        result?: any;
-        ranAt?: number | undefined;
-        risk: import("./types.ts").Risk;
-        args: any;
-        argsHash: string;
-        status: PendingStatus;
-        createdAt: number;
-        expiresAt: number;
-        detail?: string | undefined;
-        id: string;
-        owner: string;
-        tool: string;
-        title: string;
-    } | null>;
+    get(id: string): Promise<PendingAction | null>;
+    waiting(owner: string, now: number): Promise<PendingAction[]>;
     claim(id: string, to: "approved" | "denied" | "expired", now: number): Promise<boolean>;
     finish(id: string, status: "done" | "failed", result: unknown, ranAt?: number): Promise<void>;
     markUndone(id: string): Promise<boolean>;

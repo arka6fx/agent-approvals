@@ -1,3 +1,5 @@
+/** The most waiting cards one call returns. */
+const WAITING_MAX = 200;
 /** In memory, for tests and single-process use. */
 export class MemoryStore {
     #rows = new Map();
@@ -7,6 +9,10 @@ export class MemoryStore {
     async get(id) {
         const row = this.#rows.get(id);
         return row ? structuredClone(row) : null;
+    }
+    async waiting(owner, now) {
+        const rows = [...this.#rows.values()].filter((row) => row.owner === owner && row.status === "pending" && row.expiresAt > now);
+        return structuredClone(rows.reverse().sort((a, b) => b.createdAt - a.createdAt).slice(0, WAITING_MAX));
     }
     async claim(id, to, now) {
         const row = this.#rows.get(id);
@@ -49,6 +55,23 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`;
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
 export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;`;
+function fromRow(row) {
+    return {
+        id: row.id,
+        owner: row.owner,
+        tool: row.tool,
+        title: row.title,
+        ...(row.detail == null ? {} : { detail: row.detail }),
+        risk: row.risk,
+        args: JSON.parse(row.args),
+        argsHash: row.args_hash,
+        status: row.status,
+        createdAt: row.created_at,
+        expiresAt: row.expires_at,
+        ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
+        ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
+    };
+}
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
 export class SqlStore {
     db;
@@ -65,23 +88,15 @@ export class SqlStore {
     }
     async get(id) {
         const row = await this.db.prepare("SELECT * FROM pending_actions WHERE id = ?").bind(id).first();
-        if (!row)
-            return null;
-        return {
-            id: row.id,
-            owner: row.owner,
-            tool: row.tool,
-            title: row.title,
-            ...(row.detail == null ? {} : { detail: row.detail }),
-            risk: row.risk,
-            args: JSON.parse(row.args),
-            argsHash: row.args_hash,
-            status: row.status,
-            createdAt: row.created_at,
-            expiresAt: row.expires_at,
-            ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
-            ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
-        };
+        return row ? fromRow(row) : null;
+    }
+    async waiting(owner, now) {
+        const { results } = await this.db
+            .prepare(`SELECT * FROM pending_actions WHERE owner = ? AND status = 'pending' AND expires_at > ?
+         ORDER BY created_at DESC, rowid DESC LIMIT ${WAITING_MAX}`)
+            .bind(owner, now)
+            .all();
+        return results.map(fromRow);
     }
     async claim(id, to, now) {
         const alive = to === "expired" ? "" : " AND expires_at > ?";

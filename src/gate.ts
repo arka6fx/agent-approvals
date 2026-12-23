@@ -20,7 +20,8 @@ export type GateOptions = {
 
 /** What the model gets back from a gated call. */
 export type CallOutcome =
-  | { status: "waiting"; id: string; message: string }
+  /** `repeated`: this exact card was already waiting, so no new one was made. */
+  | { status: "waiting"; id: string; message: string; repeated?: true }
   | { status: "done"; id: string; result: unknown; undoUntil?: number }
   | { status: "failed"; id: string; error: string; mayHaveRun?: true }
   | { status: "refused"; message: string }
@@ -60,15 +61,20 @@ export function createGate(options: GateOptions) {
   const now = options.now ?? Date.now
   const newId = options.newId ?? (() => crypto.randomUUID())
 
-  async function record(owner: string, asked: ActionCard): Promise<PendingAction> {
-    const card = freeze(asked) // before the first await: the caller can't change it under us
+  /** A card exactly like this one still waiting for this person, if the store can say. */
+  async function alreadyWaiting(owner: string, card: ActionCard, hash: string) {
+    const waiting = (await store.waiting?.(owner, now())) ?? []
+    return waiting.find((action) => action.tool === card.tool && action.argsHash === hash)
+  }
+
+  async function record(owner: string, card: ActionCard, hash: string): Promise<PendingAction> {
     const at = now()
     const action: PendingAction = {
       ...card,
       id: newId(),
       owner,
       status: "pending",
-      argsHash: await cardHash(card),
+      argsHash: hash,
       createdAt: at,
       expiresAt: at + ttlMs,
     }
@@ -133,13 +139,20 @@ export function createGate(options: GateOptions) {
       },
 
       /** Ask for a yes, or run a reversible write at once. Never runs a send/delete/pay. */
-      async call(card: ActionCard): Promise<CallOutcome> {
+      async call(asked: ActionCard): Promise<CallOutcome> {
+        const card = freeze(asked) // before the first await: the caller can't change it under us
         const tool = toolNamed(card.tool)
         if (!tool) return { status: "refused", message: `No tool named ${card.tool}.` }
         if (tool.risk !== card.risk) {
           return { status: "refused", message: `${card.tool} is a ${tool.risk} action.` }
         }
-        const action = await record(owner, card)
+        const hash = await cardHash(card)
+        const same = await alreadyWaiting(owner, card, hash)
+        if (same) {
+          const message = `Already waiting for the person's yes: ${same.title}. Nothing new was asked; don't ask again.`
+          return { status: "waiting", id: same.id, message, repeated: true }
+        }
+        const action = await record(owner, card, hash)
         const reversible = autoReversible && card.risk === "write" && Boolean(tool.undo)
         if (reversible && !sawOutside && (await store.claim(action.id, "approved", now()))) {
           const out = await runClaimed(action)
@@ -205,5 +218,11 @@ export function createGate(options: GateOptions) {
     }
   }
 
-  return { turn, approve, deny, undo }
+  /** One person's cards waiting for a yes, newest first: what your approvals screen lists. */
+  async function waiting(owner: string): Promise<PendingAction[]> {
+    if (!store.waiting) throw new Error("This store can't list waiting cards: add waiting() to it.")
+    return store.waiting(owner, now())
+  }
+
+  return { turn, approve, deny, undo, waiting }
 }
