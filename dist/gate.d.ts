@@ -12,6 +12,8 @@ export type GateOptions = {
     autoReversible?: boolean;
     now?: () => number;
     newId?: () => string;
+    /** Told when the store couldn't save how a run went. The outcome you get back is still true. */
+    onStoreError?: (error: unknown, id: string) => void;
 };
 /** What the model gets back from a gated call. */
 export type CallOutcome = {
@@ -24,15 +26,23 @@ export type CallOutcome = {
     result: unknown;
     undoUntil?: number;
 } | {
+    status: "failed";
+    id: string;
+    error: string;
+    mayHaveRun?: true;
+} | {
     status: "refused";
     message: string;
 };
 export type DecideOutcome = {
     status: "done";
     result: unknown;
-} | {
+}
+/** `mayHaveRun`: it timed out, so it may have worked. Check before trying again. */
+ | {
     status: "failed";
     error: string;
+    mayHaveRun?: true;
 } | {
     status: "denied";
 } | {
