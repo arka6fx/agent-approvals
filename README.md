@@ -22,7 +22,7 @@ It isn't published on npm. Install it from GitHub:
 npm install github:arka6fx/agent-approvals
 ```
 
-The built JavaScript is committed, so installing runs no scripts.
+The built JavaScript is committed, so installing runs no scripts. npm 12 blocks git dependencies unless you allow them: add `--allow-git=root`.
 
 ## Example
 
