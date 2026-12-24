@@ -85,7 +85,7 @@ for (const [name, makeStore] of stores) {
 }
 
 // The table as 0.1.0 made it.
-const OLD_SQL = PENDING_ACTIONS_SQL.replace(/,\s*ran_at INTEGER,\s*via TEXT/, "")
+const OLD_SQL = PENDING_ACTIONS_SQL.replace(/,\s*ran_at INTEGER,\s*via TEXT,\s*unknown_targets TEXT/, "")
 
 test("the upgrade statement brings a 0.1.0 table up to date", async () => {
   const s = setup(() => new SqlStore(sqliteD1(`${OLD_SQL}\n${PENDING_ACTIONS_UPGRADE_SQL}`)))

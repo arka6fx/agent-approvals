@@ -53,12 +53,15 @@ export const PENDING_ACTIONS_SQL = `CREATE TABLE IF NOT EXISTS pending_actions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   ran_at INTEGER,
-  via TEXT
+  via TEXT,
+  unknown_targets TEXT
 );
 CREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);`;
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
 export const PENDING_ACTIONS_UPGRADE_SQL = `ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;
 ALTER TABLE pending_actions ADD COLUMN via TEXT;`;
+/** Run once on a table made before `known` lists, before passing one to a turn. Only adds. */
+export const PENDING_ACTIONS_KNOWN_SQL = `ALTER TABLE pending_actions ADD COLUMN unknown_targets TEXT;`;
 function fromRow(row) {
     return {
         id: row.id,
@@ -74,6 +77,7 @@ function fromRow(row) {
         expiresAt: row.expires_at,
         ...(row.ran_at == null ? {} : { ranAt: row.ran_at }),
         ...(row.via == null ? {} : { via: row.via }),
+        ...(row.unknown_targets == null ? {} : { unknownTargets: JSON.parse(row.unknown_targets) }),
         ...(row.result == null ? {} : { result: JSON.parse(row.result) }),
     };
 }
@@ -84,11 +88,13 @@ export class SqlStore {
         this.db = db;
     }
     async create(a) {
+        // Named only when there's a mark, so a table without the column works until you use `known`.
+        const marks = a.unknownTargets ? [JSON.stringify(a.unknownTargets)] : [];
         await this.db
             .prepare(`INSERT INTO pending_actions
-         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at, via)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt, a.ranAt ?? null, a.via ?? null)
+         (id, owner, tool, title, detail, risk, args, args_hash, status, created_at, expires_at, ran_at, via${marks.length ? ", unknown_targets" : ""})
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${marks.length ? ", ?" : ""})`)
+            .bind(a.id, a.owner, a.tool, a.title, a.detail ?? null, a.risk, JSON.stringify(a.args), a.argsHash, a.status, a.createdAt, a.expiresAt, a.ranAt ?? null, a.via ?? null, ...marks)
             .run();
     }
     async get(id) {

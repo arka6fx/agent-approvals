@@ -34,3 +34,21 @@ export function runsWithoutAsking(card, tool, level, rules, sawOutside) {
         return "level";
     return null;
 }
+// Invisible and control characters: in an address they're spelled out, or a look-alike
+// would read exactly like the known one.
+const UNSEEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}]/gu;
+const spelled = (ch) => `<U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`;
+/**
+ * Who the card reaches that isn't on the person's known list, matched exactly. It only
+ * marks the card: what runs without asking never depends on it.
+ */
+export function notKnown(card, tool, known) {
+    try {
+        const to = [...(tool.targets?.(structuredClone(card.args)) ?? [])];
+        const odd = to.filter((one) => !known.has(one));
+        return [...new Set(odd.map((one) => String(one).replace(UNSEEN, spelled)))];
+    }
+    catch {
+        return []; // who it reaches is unknown: nothing to name, and the card asks anyway
+    }
+}

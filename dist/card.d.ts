@@ -6,4 +6,6 @@ import type { ActionCard } from "./types.ts";
  */
 export declare function freeze(card: ActionCard): ActionCard;
 /** Everything a yes is bound to: the tool, its risk, what was shown and what will run. */
-export declare function cardHash(card: ActionCard): Promise<string>;
+export declare function cardHash(card: ActionCard & {
+    unknownTargets?: string[];
+}): Promise<string>;

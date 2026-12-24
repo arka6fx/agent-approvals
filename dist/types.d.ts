@@ -42,6 +42,11 @@ export type PendingAction = ActionCard & {
     createdAt: number;
     expiresAt: number;
     via?: Via;
+    /**
+     * Who this reaches that isn't on the known list the app supplied, to show on the card.
+     * Absent when there's nothing to point out, and when no list was supplied.
+     */
+    unknownTargets?: string[];
     /** When it ran. The undo window starts here. */
     ranAt?: number;
     /** The tool's result (or error text) once it ran. */

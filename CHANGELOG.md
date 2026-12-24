@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Known recipients: `gate.turn(owner, { known })` marks on the card, as `unknownTargets`, whoever `targets()` says it reaches who isn't on your list. It never approves or blocks anything.
+- **SQL store:** before passing `known`, run `PENDING_ACTIONS_KNOWN_SQL` on an existing table (it only adds a column). Without `known`, nothing needs changing. A custom store has to keep `unknownTargets`.
+
 ## 0.2.0
 
 ### Upgrading from 0.1.0
