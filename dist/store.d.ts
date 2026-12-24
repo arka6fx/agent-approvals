@@ -48,9 +48,11 @@ export interface D1Like {
     };
 }
 /** The table SqlStore expects. Run it once as a migration. */
-export declare const PENDING_ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS pending_actions (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  title TEXT NOT NULL,\n  detail TEXT,\n  risk TEXT NOT NULL,\n  args TEXT NOT NULL,\n  args_hash TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending',\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  ran_at INTEGER,\n  via TEXT\n);\nCREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);";
+export declare const PENDING_ACTIONS_SQL = "CREATE TABLE IF NOT EXISTS pending_actions (\n  id TEXT PRIMARY KEY,\n  owner TEXT NOT NULL,\n  tool TEXT NOT NULL,\n  title TEXT NOT NULL,\n  detail TEXT,\n  risk TEXT NOT NULL,\n  args TEXT NOT NULL,\n  args_hash TEXT NOT NULL,\n  status TEXT NOT NULL DEFAULT 'pending',\n  result TEXT,\n  created_at INTEGER NOT NULL,\n  expires_at INTEGER NOT NULL,\n  ran_at INTEGER,\n  via TEXT,\n  unknown_targets TEXT\n);\nCREATE INDEX IF NOT EXISTS pending_actions_owner ON pending_actions (owner, status);";
 /** Run once on a table made by 0.1.0, before deploying this version. Only adds. */
 export declare const PENDING_ACTIONS_UPGRADE_SQL = "ALTER TABLE pending_actions ADD COLUMN ran_at INTEGER;\nALTER TABLE pending_actions ADD COLUMN via TEXT;";
+/** Run once on a table made before `known` lists, before passing one to a turn. Only adds. */
+export declare const PENDING_ACTIONS_KNOWN_SQL = "ALTER TABLE pending_actions ADD COLUMN unknown_targets TEXT;";
 /** On D1 (or any SQLite with the same small API). The claim is one conditional UPDATE. */
 export declare class SqlStore implements PendingStore {
     private db;

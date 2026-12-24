@@ -22,7 +22,8 @@ export function freeze(card: ActionCard): ActionCard {
 }
 
 /** Everything a yes is bound to: the tool, its risk, what was shown and what will run. */
-export function cardHash(card: ActionCard): Promise<string> {
-  const { tool, risk, title, detail, args } = card
-  return argsHash({ tool, risk, title, detail: detail ?? null, args })
+export function cardHash(card: ActionCard & { unknownTargets?: string[] }): Promise<string> {
+  const { tool, risk, title, detail, args, unknownTargets } = card
+  // Left out when there's no mark, so cards without one hash as they did before.
+  return argsHash({ tool, risk, title, detail: detail ?? null, args, ...(unknownTargets ? { unknownTargets } : {}) })
 }

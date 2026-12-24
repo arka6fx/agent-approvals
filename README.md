@@ -6,10 +6,11 @@ An agent that can send email, delete files or pay should read freely but wait fo
 
 - **Ask:** a send, delete or payment becomes a pending action (an approval card) instead of running. Only a send can be let through by a standing rule that names its recipients.
 - **Run once:** approving claims the action atomically, so a double tap or a second device can't run it twice. Asking again for a card that's already waiting returns the same card.
-- **Run what was shown:** the tool, title, detail and arguments are hashed when the card is made and checked before running.
+- **Run what was shown:** the tool, title, detail, arguments and unknown-recipient marks are hashed when the card is made and checked before running.
 - **Expire:** cards that wait too long can no longer be approved (24 hours by default).
 - **Undo:** a reversible write (a tool with an `undo`) can run at once, with an Undo window counted from when it ran.
 - **Levels and rules:** each person chooses how much runs without a card.
+- **Known recipients:** give a turn the person's list and a card names whoever it reaches that isn't on it.
 - **Outside content:** web pages, emails and app data reach the model inside per-result `<untrusted>` markers, and a turn that has read any asks again for writes.
 
 Zero runtime dependencies. TypeScript, Web Crypto, for Cloudflare Workers and Node 22.18+. Stores: in memory, or D1/SQLite.
@@ -125,6 +126,32 @@ A rule is a person's standing yes to one tool: `{ tool: "send_email", to: ["sam@
 - `delete` and `pay` always ask.
 
 `store.get(id)` shows `via`: `"yes"`, `"rule"`, `"level"` or `"reversible"`.
+
+## Known recipients
+
+A send to a mistyped or invented address looks like any other card. Pass the people and places this person already knows, and the card says who isn't among them:
+
+```ts
+const turn = gate.turn(userId, { known: ["sam@example.com"] })
+// a send to "sarn@example.com" makes a card with unknownTargets: ["sarn@example.com"]
+```
+
+Show `unknownTargets`, from `gate.waiting` or `store.get(id)`, prominently on your card. The library doesn't render it.
+
+- It only marks the card. It never approves or blocks: a marked card needs the same yes, and a rule naming an address still sends to it, listed or not.
+- Build `known` from your own data (contacts, people the person has written to), never from the model or from content it read. The gate never adds to it.
+- Matching is exact, like rules, so spell `known` the way `targets` does. A look-alike isn't a match. It can look identical on screen, which is why the mark matters; invisible characters in a marked address are spelled out, like `<U+200B>`.
+- With no `known`, cards are as before. An empty list marks everyone.
+- No mark doesn't mean safe: a tool without `targets`, or one whose `targets` throws, gets none.
+- Marks are set when the card is made. Asking again for a waiting card returns it as it was, even if your list has changed since.
+
+With `SqlStore` on an existing table, add the column before passing `known` (also exported as `PENDING_ACTIONS_KNOWN_SQL`). Without it, making a marked card throws and nothing runs.
+
+```sql
+ALTER TABLE pending_actions ADD COLUMN unknown_targets TEXT;
+```
+
+A custom store has to keep `unknownTargets` with the action, or a marked card reports `changed` when approved.
 
 ## Outside content
 

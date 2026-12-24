@@ -1,5 +1,5 @@
 import { cardHash, freeze } from "./card.ts"
-import { runsWithoutAsking } from "./policy.ts"
+import { notKnown, runsWithoutAsking } from "./policy.ts"
 import type { PendingStore } from "./store.ts"
 import type { ActionCard, Level, PendingAction, Rule, Tools } from "./types.ts"
 import { untrusted, type Source } from "./untrusted.ts"
@@ -41,6 +41,11 @@ export type DecideOutcome =
 export type TurnOptions = {
   level?: Level
   rules?: readonly Rule[]
+  /**
+   * The people and places this person already knows, as your tools' `targets` spell them.
+   * A card names whoever it reaches that isn't listed. It never lets anything run.
+   */
+  known?: readonly string[]
 }
 
 const HOUR = 3_600_000
@@ -70,11 +75,21 @@ export function createGate(options: GateOptions) {
 
   /** A card exactly like this one still waiting for this person, if the store can say. */
   async function alreadyWaiting(owner: string, card: ActionCard, hash: string) {
-    const waiting = (await store.waiting?.(owner, now())) ?? []
-    return waiting.find((action) => action.tool === card.tool && action.argsHash === hash)
+    for (const action of (await store.waiting?.(owner, now())) ?? []) {
+      if (action.tool !== card.tool) continue
+      // A mark isn't part of the ask: a changed list mustn't make a second card that could run too.
+      const asked = action.unknownTargets
+        ? await cardHash({ ...action, unknownTargets: undefined })
+        : action.argsHash
+      if (asked === hash) return action
+    }
   }
 
-  async function record(owner: string, card: ActionCard, hash: string): Promise<PendingAction> {
+  async function record(
+    owner: string,
+    card: ActionCard & Pick<PendingAction, "unknownTargets">,
+    hash: string,
+  ): Promise<PendingAction> {
     const at = now()
     const action: PendingAction = {
       ...card,
@@ -130,6 +145,7 @@ export function createGate(options: GateOptions) {
   function turn(owner: string, settings: TurnOptions = {}) {
     const level = settings.level ?? defaultLevel
     const rules = settings.rules ?? []
+    const known = settings.known && new Set(settings.known) // our own copy
     let sawOutside = false
 
     return {
@@ -164,7 +180,9 @@ export function createGate(options: GateOptions) {
           const message = `Already waiting for the person's yes: ${same.title}. Nothing new was asked; don't ask again.`
           return { status: "waiting", id: same.id, message, repeated: true }
         }
-        const action = await record(owner, card, hash)
+        const odd = known ? notKnown(card, tool, known) : []
+        const marked = odd.length ? { ...card, unknownTargets: odd } : card
+        const action = await record(owner, marked, odd.length ? await cardHash(marked) : hash)
         const via = runsWithoutAsking(action, tool, level, rules, sawOutside)
         if (via && (await store.claim(action.id, "approved", now(), via))) {
           const out = await runClaimed(action)

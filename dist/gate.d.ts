@@ -62,6 +62,11 @@ export type DecideOutcome = {
 export type TurnOptions = {
     level?: Level;
     rules?: readonly Rule[];
+    /**
+     * The people and places this person already knows, as your tools' `targets` spell them.
+     * A card names whoever it reaches that isn't listed. It never lets anything run.
+     */
+    known?: readonly string[];
 };
 export declare function createGate(options: GateOptions): {
     turn: (owner: string, settings?: TurnOptions) => {

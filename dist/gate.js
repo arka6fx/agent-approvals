@@ -1,5 +1,5 @@
 import { cardHash, freeze } from "./card.js";
-import { runsWithoutAsking } from "./policy.js";
+import { notKnown, runsWithoutAsking } from "./policy.js";
 import { untrusted } from "./untrusted.js";
 const HOUR = 3_600_000;
 /** Sent, with no answer: a timeout or an abort, or a tool's own `error.mayHaveRun`. */
@@ -25,8 +25,16 @@ export function createGate(options) {
     const newId = options.newId ?? (() => crypto.randomUUID());
     /** A card exactly like this one still waiting for this person, if the store can say. */
     async function alreadyWaiting(owner, card, hash) {
-        const waiting = (await store.waiting?.(owner, now())) ?? [];
-        return waiting.find((action) => action.tool === card.tool && action.argsHash === hash);
+        for (const action of (await store.waiting?.(owner, now())) ?? []) {
+            if (action.tool !== card.tool)
+                continue;
+            // A mark isn't part of the ask: a changed list mustn't make a second card that could run too.
+            const asked = action.unknownTargets
+                ? await cardHash({ ...action, unknownTargets: undefined })
+                : action.argsHash;
+            if (asked === hash)
+                return action;
+        }
     }
     async function record(owner, card, hash) {
         const at = now();
@@ -82,6 +90,7 @@ export function createGate(options) {
     function turn(owner, settings = {}) {
         const level = settings.level ?? defaultLevel;
         const rules = settings.rules ?? [];
+        const known = settings.known && new Set(settings.known); // our own copy
         let sawOutside = false;
         return {
             get sawOutside() {
@@ -113,7 +122,9 @@ export function createGate(options) {
                     const message = `Already waiting for the person's yes: ${same.title}. Nothing new was asked; don't ask again.`;
                     return { status: "waiting", id: same.id, message, repeated: true };
                 }
-                const action = await record(owner, card, hash);
+                const odd = known ? notKnown(card, tool, known) : [];
+                const marked = odd.length ? { ...card, unknownTargets: odd } : card;
+                const action = await record(owner, marked, odd.length ? await cardHash(marked) : hash);
                 const via = runsWithoutAsking(action, tool, level, rules, sawOutside);
                 if (via && (await store.claim(action.id, "approved", now(), via))) {
                     const out = await runClaimed(action);
